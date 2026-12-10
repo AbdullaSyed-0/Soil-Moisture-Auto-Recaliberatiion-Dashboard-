@@ -242,8 +242,9 @@ export const NodeDetailModal: React.FC<NodeDetailModalProps> = ({
                   fontSize: '0.72rem',
                   fontFamily: 'var(--font-mono)',
                   fontWeight: 700,
-                  background: 'var(--navy-dark)',
-                  color: '#FFFDF8',
+                  background: isDark ? 'rgba(110, 145, 218, 0.2)' : 'var(--navy-dark)',
+                  color: isDark ? '#8BB4F7' : '#FFFDF8',
+                  border: isDark ? '1px solid rgba(110, 145, 218, 0.4)' : 'none',
                   padding: '2px 8px',
                   borderRadius: '6px',
                 }}>
@@ -440,6 +441,55 @@ export const NodeDetailModal: React.FC<NodeDetailModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Drift & Reliability Diagnostic Strip */}
+        {liveStatus?.latest_telemetry?.drift_status && (
+          <div style={{
+            padding: '0.75rem 2rem',
+            background: liveStatus.latest_telemetry.is_ambiguous 
+              ? (isDark ? 'rgba(217, 154, 24, 0.12)' : '#FFF9E6')
+              : (isDark ? 'rgba(32, 44, 56, 0.5)' : '#F4F7F6'),
+            borderBottom: '1px solid var(--border-sand-gray)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: '0.8rem',
+            fontFamily: 'var(--font-mono)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <span style={{
+                padding: '2px 8px',
+                borderRadius: '6px',
+                fontWeight: 700,
+                fontSize: '0.72rem',
+                background: liveStatus.latest_telemetry.drift_status === 'normal'
+                  ? 'var(--leaf-green-light)'
+                  : liveStatus.latest_telemetry.drift_status === 'manual_review'
+                    ? 'var(--earth-red-light)'
+                    : 'var(--mustard-amber-light)',
+                color: liveStatus.latest_telemetry.drift_status === 'normal'
+                  ? 'var(--leaf-green-calibrated)'
+                  : liveStatus.latest_telemetry.drift_status === 'manual_review'
+                    ? 'var(--earth-red-alert)'
+                    : 'var(--mustard-amber-drift)',
+              }}>
+                {liveStatus.latest_telemetry.drift_status.toUpperCase()}
+              </span>
+              <span>
+                Initial VWC: <strong>{liveStatus.latest_telemetry.initial_moisture_vwc != null ? `${liveStatus.latest_telemetry.initial_moisture_vwc.toFixed(3)} m³/m³` : '--'}</strong>
+              </span>
+              <span>
+                Peer Ref: <strong>{liveStatus.latest_telemetry.peer_reference_vwc != null ? `${liveStatus.latest_telemetry.peer_reference_vwc.toFixed(3)} m³/m³` : 'N/A'}</strong>
+              </span>
+              <span>
+                Δ Peer: <strong>{liveStatus.latest_telemetry.delta_peer != null ? `${liveStatus.latest_telemetry.delta_peer > 0 ? '+' : ''}${liveStatus.latest_telemetry.delta_peer.toFixed(3)}` : '0.000'}</strong>
+              </span>
+            </div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+              Reason: <code>{liveStatus.latest_telemetry.reason_code || 'NOMINAL_OPERATION'}</code>
+            </div>
+          </div>
+        )}
 
         {/* =========================================================================
             TAB NAVIGATION BAR
@@ -935,15 +985,17 @@ export const NodeDetailModal: React.FC<NodeDetailModalProps> = ({
           <button
             onClick={onClose}
             style={{
-              padding: '0.5rem 1.25rem',
+              padding: '0.55rem 1.35rem',
               borderRadius: '10px',
-              border: 'none',
-              background: 'var(--navy-dark)',
-              color: '#FFFDF8',
+              border: isDark ? '1px solid var(--border-sand-dark)' : 'none',
+              background: isDark ? 'var(--bg-card-subtle)' : 'var(--navy-dark)',
+              color: isDark ? 'var(--navy-dark)' : '#FFFDF8',
               fontWeight: 700,
               fontSize: '0.82rem',
               cursor: 'pointer',
               fontFamily: 'var(--font-heading)',
+              boxShadow: 'var(--shadow-sm)',
+              transition: 'all 0.15s ease',
             }}
           >
             Close Inspector

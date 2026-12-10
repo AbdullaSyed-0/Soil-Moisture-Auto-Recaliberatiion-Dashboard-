@@ -69,6 +69,18 @@ export function validateTelemetryPayload(payload) {
   // Extract optional calibration fields if present
   const calibrationMeta = extractOptionalCalibrationFields(payload, errors, false);
 
+  // Optional spatial coordinates (used for 500 m drift variability clustering)
+  let latitude;
+  let longitude;
+  if (payload.latitude !== undefined && payload.latitude !== null) {
+    const lat = Number(payload.latitude);
+    if (!isNaN(lat) && lat >= -90 && lat <= 90) latitude = Math.round(lat * 1e6) / 1e6;
+  }
+  if (payload.longitude !== undefined && payload.longitude !== null) {
+    const lon = Number(payload.longitude);
+    if (!isNaN(lon) && lon >= -180 && lon <= 180) longitude = Math.round(lon * 1e6) / 1e6;
+  }
+
   if (errors.length > 0) {
     return {
       valid: false,
@@ -84,6 +96,9 @@ export function validateTelemetryPayload(payload) {
       raw_adc: Math.round(rawAdc),
       filtered_adc: Math.round(filteredAdc * 1000) / 1000,
       sensor_voltage_v: Math.round(voltage * 1000) / 1000,
+      ...(latitude !== undefined ? { latitude } : {}),
+      ...(longitude !== undefined ? { longitude } : {}),
+      ...(payload.env_context && typeof payload.env_context === 'object' ? { env_context: payload.env_context } : {}),
       ...calibrationMeta,
     },
   };

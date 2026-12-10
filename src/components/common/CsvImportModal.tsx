@@ -86,8 +86,10 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       <div className="card" style={{
         maxWidth: '650px',
         width: '100%',
-        padding: '1.5rem',
-        background: '#FFFDF8',
+        padding: '1.75rem',
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border-sand-gray)',
+        borderRadius: '20px',
         boxShadow: 'var(--shadow-lg)',
         maxHeight: '90vh',
         overflowY: 'auto',

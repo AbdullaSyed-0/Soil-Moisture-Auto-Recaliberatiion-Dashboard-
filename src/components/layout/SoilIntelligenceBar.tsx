@@ -17,8 +17,8 @@ export const SoilIntelligenceBar: React.FC<SoilIntelligenceBarProps> = ({
 }) => {
   return (
     <aside aria-label="System status overview" style={{
-      background: 'var(--navy-dark)',
-      color: '#FFFDF8',
+      background: 'var(--bg-card-subtle)',
+      color: 'var(--navy-dark)',
       padding: '0.55rem 1.25rem',
       fontSize: '0.8rem',
       display: 'flex',

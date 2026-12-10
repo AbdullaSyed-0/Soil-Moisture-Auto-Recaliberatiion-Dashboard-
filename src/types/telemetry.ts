@@ -63,6 +63,22 @@ export interface CanonicalTelemetry {
   confidence_score: number; // 0.0 to 1.0 (or %)
   manual_review_flag: boolean;
   reason_code: string;
+
+  // Extended DriftEngine Step 0-6 & Exception Handling fields
+  experiment_case?: string;
+  smoothed_drift_vwc?: number;
+  peer_spread_vwc?: number;
+  offset_b_hat?: number;
+  calibration_action?: string;
+  recalibration_confidence?: number;
+  smap_correlation?: number | null;
+  variability_events_1h?: number;
+  high_variability_500m_1h?: boolean;
+  moist_dry_ratio?: number | null;
+  ratio_exception_suppressed?: boolean;
+  peers_changing_while_static?: boolean;
+  peer_imputed_vwc?: number | null;
+  weather_gated?: boolean;
 }
 
 export interface NodeMetadata {

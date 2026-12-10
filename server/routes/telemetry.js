@@ -1,9 +1,11 @@
 import express from 'express';
 import { validateTelemetryPayload, validateCalibrationPayload } from '../validator.js';
+import { ExternalDataManager } from '../external_data.js';
 
 export function createTelemetryRouter(storage, config) {
   const router = express.Router();
-  const timeoutMs = config.nodeOfflineTimeoutMs || 30000;
+  const timeoutMs = config.nodeOfflineTimeoutMs || 5000;
+  const externalDataManager = storage.externalDataManager || new ExternalDataManager(config.externalDataConfig || {});
 
   /**
    * POST /api/telemetry
@@ -255,6 +257,251 @@ export function createTelemetryRouter(storage, config) {
       node_timeout_ms: timeoutMs,
       stats,
     });
+  });
+
+  /**
+   * GET /api/drift/status
+   * Live drift detection status and peer discrepancy overview
+   */
+  router.get('/drift/status', (req, res) => {
+    try {
+      const status = storage.getDriftStatus(timeoutMs);
+      return res.status(200).json(status);
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve drift detection status.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * GET /api/drift/config
+   * Current drift detection & self-calibration configuration parameters
+   */
+  router.get('/drift/config', (req, res) => {
+    try {
+      return res.status(200).json({
+        success: true,
+        config: storage.driftEngine.getConfig(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve drift configuration.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * POST /api/drift/config
+   * Update drift detection thresholds at runtime
+   */
+  router.post('/drift/config', (req, res) => {
+    try {
+      storage.driftEngine.updateConfig(req.body);
+      return res.status(200).json({
+        success: true,
+        message: 'Drift engine configuration updated successfully.',
+        config: storage.driftEngine.getConfig(),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to update drift configuration.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * POST /api/drift/recalibrate
+   * Trigger software recalibration on live online nodes (uses peer median or NASA area reference for 2-node ties)
+   */
+  router.post('/drift/recalibrate', async (req, res) => {
+    try {
+      // Ensure NASA area context is cached if available so 2-node ties use real regional reference
+      if (!externalDataManager.weatherCache) {
+        await externalDataManager.fetchNasaPowerWeather(false).catch(() => null);
+      }
+      const targetNodeId = req.body?.node_id || null;
+      const result = storage.recalibrateLiveNodes(targetNodeId, timeoutMs);
+      return res.status(200).json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to recalibrate live nodes.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * POST /api/drift/recalibrate/reset
+   * Clear operator-triggered offsets and return to baseline evaluation
+   */
+  router.post('/drift/recalibrate/reset', (req, res) => {
+    try {
+      const targetNodeId = req.body?.node_id || null;
+      const result = storage.resetManualRecalibration(targetNodeId, timeoutMs);
+      return res.status(200).json({
+        success: true,
+        ...result,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to reset recalibration.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * POST /api/external/location
+   * Set active coordinates (e.g., neighborhood in Pune) and fetch live NASA POWER & Satellite Soil Wetness
+   */
+  router.post('/external/location', async (req, res) => {
+    try {
+      const { latitude, longitude, label } = req.body || {};
+      const context = await externalDataManager.setLocation(latitude, longitude, label);
+      return res.status(200).json({
+        success: true,
+        timestamp_utc: new Date().toISOString(),
+        data: context,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        success: false,
+        error: 'Failed to update NASA location.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * GET /api/external/context
+   * Real-time external environmental context (NASA POWER Weather + Soil Wetness + SMAP status)
+   */
+  router.get('/external/context', async (req, res) => {
+    try {
+      const { lat, lon, label } = req.query;
+      if (lat !== undefined && lon !== undefined) {
+        const context = await externalDataManager.setLocation(Number(lat), Number(lon), typeof label === 'string' ? label : null);
+        return res.status(200).json({
+          success: true,
+          timestamp_utc: new Date().toISOString(),
+          data: context,
+        });
+      }
+      const forceRefresh = req.query.refresh === 'true';
+      if (forceRefresh) {
+        await externalDataManager.fetchNasaPowerWeather(true);
+        await externalDataManager.checkSmapAvailability();
+      }
+      const context = await externalDataManager.getCombinedContext();
+      return res.status(200).json({
+        success: true,
+        timestamp_utc: new Date().toISOString(),
+        data: context,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve external environmental context.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * GET /api/external/weather
+   * Direct access to live NASA POWER weather data
+   */
+  router.get('/external/weather', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === 'true';
+      const weather = await externalDataManager.fetchNasaPowerWeather(forceRefresh);
+      return res.status(200).json({
+        success: true,
+        timestamp_utc: new Date().toISOString(),
+        weather,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve NASA POWER weather data.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * GET /api/drift/history
+   * Retrieve calibration offset history (Step 6 audit trail)
+   */
+  router.get('/drift/history', (req, res) => {
+    try {
+      const limit = parseInt(req.query.limit, 10) || 50;
+      return res.status(200).json({
+        success: true,
+        offset_history: storage.driftEngine.getOffsetHistory(limit),
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve calibration history.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * POST /api/external/smap
+   * Ingest NASA SMAP L4 (SPL4SMGP_008) soil moisture points for outdoor correlation check
+   */
+  router.post('/external/smap', (req, res) => {
+    try {
+      const points = Array.isArray(req.body) ? req.body : req.body?.series;
+      const result = externalDataManager.ingestSmapSeries(points || []);
+      return res.status(201).json({
+        success: true,
+        message: 'NASA SMAP L4 reference series stored separately from sensor telemetry.',
+        ...result,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        success: false,
+        error: 'Failed to ingest SMAP reference series.',
+        message: err.message,
+      });
+    }
+  });
+
+  /**
+   * GET /api/external/smap
+   * NASA SMAP L4 collection status and data access verification
+   */
+  router.get('/external/smap', async (req, res) => {
+    try {
+      const smap = await externalDataManager.checkSmapAvailability();
+      return res.status(200).json({
+        success: true,
+        timestamp_utc: new Date().toISOString(),
+        smap,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: 'Failed to retrieve NASA SMAP metadata.',
+        message: err.message,
+      });
+    }
   });
 
   return router;

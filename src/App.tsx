@@ -32,6 +32,9 @@ export const App: React.FC = () => {
   // Dataset State & Pipeline Mode
   const [dataset, setDataset] = useState<CanonicalTelemetry[]>(() => generateMockTelemetryDataset('gradual'));
   const [activeMode, setActiveMode] = useState<'mock' | 'csv' | 'rest'>('mock');
+  const [dataSourcePreference, setDataSourcePreference] = useState<'auto' | 'live' | 'mock'>('auto');
+  const [liveTimeline, setLiveTimeline] = useState<CanonicalTelemetry[]>([]);
+  const [liveOnlineCount, setLiveOnlineCount] = useState<number>(0);
 
   // Simulation Playback State
   const [currentStepIndex, setCurrentStepIndex] = useState<number>(64);
@@ -75,21 +78,32 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [isPlaying, dataset.length, activeMode]);
 
-  // REST API Live Polling
+  // Unified Live Hardware Backend Polling (feeds Simulations, Analysis, Visuals when online or selected)
   useEffect(() => {
-    if (activeMode !== 'rest' || !apiConfig.useLiveStream) return;
+    if (activeMode === 'csv' || dataSourcePreference === 'mock') return;
 
+    let mounted = true;
     const client = new TelemetryApiClient(apiConfig);
-    const interval = setInterval(async () => {
-      const res = await client.fetchLatest();
-      if (res.success && res.data.length > 0) {
-        setDataset((prev) => [...prev, ...res.data]);
-        setCurrentStepIndex((prev) => prev + 1);
-      }
-    }, apiConfig.pollingIntervalMs);
 
-    return () => clearInterval(interval);
-  }, [activeMode, apiConfig]);
+    const pollLive = async () => {
+      const res = await client.fetchLiveTimeline(40);
+      if (!mounted) return;
+      if (res.success) {
+        setLiveOnlineCount(res.onlineCount);
+        if (res.data.length > 0) {
+          setLiveTimeline(res.data);
+        }
+      }
+    };
+
+    pollLive();
+    const interval = setInterval(pollLive, Math.max(2000, apiConfig.pollingIntervalMs));
+
+    return () => {
+      mounted = false;
+      clearInterval(interval);
+    };
+  }, [activeMode, dataSourcePreference, apiConfig]);
 
   // Handle custom CSV ingestion
   const handleCsvLoaded = (importedData: CanonicalTelemetry[]) => {
@@ -103,14 +117,23 @@ export const App: React.FC = () => {
   const handleSaveApiConfig = (newConfig: ApiConfig) => {
     setApiConfig(newConfig);
     setActiveMode('rest');
+    setDataSourcePreference('live');
     setIsPlaying(false);
   };
 
-  // Slice dataset up to current step
+  const isUsingLiveBackend =
+    activeMode !== 'csv' &&
+    liveTimeline.length > 0 &&
+    (dataSourcePreference === 'live' || (dataSourcePreference === 'auto' && liveOnlineCount > 0));
+
+  // Slice dataset up to current step (or pass full live timeline when hardware is active)
   const currentDatasetSlice = useMemo(() => {
+    if (isUsingLiveBackend) {
+      return liveTimeline;
+    }
     const totalRecordsUptoNow = Math.min((currentStepIndex + 1) * 3, dataset.length);
     return dataset.slice(0, Math.max(3, totalRecordsUptoNow));
-  }, [dataset, currentStepIndex]);
+  }, [isUsingLiveBackend, liveTimeline, dataset, currentStepIndex]);
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg-sand)' }}>
@@ -150,31 +173,39 @@ export const App: React.FC = () => {
 
         {/* 3. Simulations Page (Drift Scenarios, Playback & Injection) */}
         {activePage === 'simulations' && (
-          <div style={{ maxWidth: '1350px', margin: '0 auto' }}>
-            <LiveTelemetryView
-              currentDataset={dataset}
-              currentStepIndex={currentStepIndex}
-              isPlaying={isPlaying}
-              onTogglePlay={() => setIsPlaying(!isPlaying)}
-              onStepForward={() => setCurrentStepIndex(prev => Math.min(Math.floor(dataset.length / 3) - 1, prev + 1))}
-              onReset={() => setCurrentStepIndex(0)}
-              selectedNodeId={selectedNodeId}
-              onSelectNode={setSelectedNodeId}
-              driftScenario={driftScenario}
-              onChangeDriftScenario={handleChangeDriftScenario}
-            />
-          </div>
+          <LiveTelemetryView
+            currentDataset={isUsingLiveBackend ? liveTimeline : dataset}
+            currentStepIndex={currentStepIndex}
+            isPlaying={isPlaying}
+            onTogglePlay={() => setIsPlaying(!isPlaying)}
+            onStepForward={() => setCurrentStepIndex(prev => Math.min(Math.floor(dataset.length / 3) - 1, prev + 1))}
+            onReset={() => setCurrentStepIndex(0)}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={setSelectedNodeId}
+            driftScenario={driftScenario}
+            onChangeDriftScenario={handleChangeDriftScenario}
+            isUsingLiveBackend={isUsingLiveBackend}
+            liveOnlineCount={liveOnlineCount}
+            dataSourcePreference={dataSourcePreference}
+            onChangeDataSourcePreference={setDataSourcePreference}
+            theme={theme}
+          />
         )}
 
         {/* 4. Analysis Page (Drift Analysis, Curves, Recalibration Engine) */}
         {activePage === 'analysis' && (
-          <div style={{ maxWidth: '1350px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+          <div style={{ maxWidth: '1440px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2.5rem' }}>
             <AnalyticsView
               telemetryDataset={currentDatasetSlice}
               selectedNodeId={selectedNodeId}
               onSelectNode={setSelectedNodeId}
+              isUsingLiveBackend={isUsingLiveBackend}
+              liveOnlineCount={liveOnlineCount}
+              dataSourcePreference={dataSourcePreference}
+              onChangeDataSourcePreference={setDataSourcePreference}
+              theme={theme}
             />
-            <DriftEventsView telemetryDataset={currentDatasetSlice} />
+            <DriftEventsView telemetryDataset={currentDatasetSlice} theme={theme} />
           </div>
         )}
 
@@ -184,6 +215,7 @@ export const App: React.FC = () => {
             telemetryDataset={currentDatasetSlice}
             selectedNodeId={selectedNodeId}
             onSelectNode={setSelectedNodeId}
+            theme={theme}
           />
         )}
       </main>

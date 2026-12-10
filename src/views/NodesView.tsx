@@ -39,6 +39,89 @@ interface NodeCardData {
   sensor_voltage_v?: number | null;
   total_readings?: number;
   last_seen?: string | null;
+  // Priority 4 Drift Detection & Self-Calibration fields
+  initial_moisture_vwc?: number | null;
+  corrected_moisture_vwc?: number | null;
+  peer_reference_vwc?: number | null;
+  delta_peer?: number | null;
+  drift_score?: number | null;
+  drift_status?: 'normal' | 'suspected_drift' | 'manual_review';
+  drift_type?: string | null;
+  drift_magnitude?: number | null;
+  manual_review_flag?: boolean;
+  reason_code?: string | null;
+  is_ambiguous?: boolean;
+  peer_method?: string | null;
+  offset_b_hat?: number | null;
+  calibration_action?: string | null;
+  recalibration_confidence?: number | null;
+  smap_correlation?: number | null;
+  variability_events_1h?: number | null;
+  high_variability_500m_1h?: boolean;
+  moist_dry_ratio?: number | null;
+  ratio_exception_suppressed?: boolean;
+  peers_changing_while_static?: boolean;
+  peer_imputed_vwc?: number | null;
+}
+
+function mapBackendNodeToCard(
+  existingNode: NodeCardData,
+  backendNode: BackendNodeStatus,
+  defaultConfidenceOnline: number
+): NodeCardData {
+  const latest = backendNode.latest_telemetry;
+  const isOnline = backendNode.is_online;
+  const sensorVal = latest ? latest.sensor_voltage_v : existingNode.value;
+  const updatedText = backendNode.seconds_since_last_seen !== null
+    ? `${backendNode.seconds_since_last_seen} sec ago`
+    : 'Waiting for telemetry';
+
+  const driftStatus = latest?.drift_status || (isOnline ? 'normal' : 'manual_review');
+  const isHealthy = isOnline && (driftStatus === 'normal' || driftStatus === 'suspected_drift');
+  const statusText = !isOnline
+    ? 'Offline'
+    : driftStatus === 'manual_review'
+      ? 'Manual Review Required'
+      : driftStatus === 'suspected_drift'
+        ? 'Suspected Drift'
+        : 'Healthy';
+
+  return {
+    ...existingNode,
+    status: isHealthy ? 'healthy' : 'review',
+    statusText,
+    value: sensorVal,
+    confidence: isOnline ? (latest?.confidence_score ?? defaultConfidenceOnline) : 0,
+    updatedAgo: updatedText,
+    raw_adc: latest ? latest.raw_adc : null,
+    filtered_adc: latest ? latest.filtered_adc : null,
+    sensor_voltage_v: latest ? latest.sensor_voltage_v : null,
+    initial_moisture_vwc: latest?.initial_moisture_vwc,
+    corrected_moisture_vwc: latest?.corrected_moisture_vwc,
+    peer_reference_vwc: latest?.peer_reference_vwc,
+    delta_peer: latest?.delta_peer,
+    drift_score: latest?.drift_score,
+    drift_status: latest?.drift_status,
+    drift_type: latest?.drift_type,
+    drift_magnitude: latest?.drift_magnitude,
+    manual_review_flag: latest?.manual_review_flag,
+    reason_code: latest?.reason_code,
+    is_ambiguous: latest?.is_ambiguous,
+    peer_method: latest?.peer_method,
+    offset_b_hat: latest?.offset_b_hat,
+    calibration_action: latest?.calibration_action,
+    recalibration_confidence: latest?.recalibration_confidence,
+    smap_correlation: latest?.smap_correlation,
+    variability_events_1h: latest?.variability_events_1h,
+    high_variability_500m_1h: latest?.high_variability_500m_1h,
+    moist_dry_ratio: latest?.moist_dry_ratio,
+    ratio_exception_suppressed: latest?.ratio_exception_suppressed,
+    peers_changing_while_static: latest?.peers_changing_while_static,
+    peer_imputed_vwc: latest?.peer_imputed_vwc,
+    total_readings: backendNode.total_readings,
+    last_seen: backendNode.last_seen,
+    isLivePhysicalNode: true,
+  };
 }
 
 const INITIAL_NODES: NodeCardData[] = [
@@ -132,6 +215,7 @@ export const NodesView: React.FC<NodesViewProps> = ({
   const [activeGraphTab, setActiveGraphTab] = useState<'raw' | 'peer' | 'context'>('raw');
   const [isLiveStreaming, setIsLiveStreaming] = useState<boolean>(true);
   const [inspectingNode, setInspectingNode] = useState<NodeCardData | null>(null);
+  const [experimentCase, setExperimentCase] = useState<string>('outdoor_similar');
   
   // Real-time node card states
   const [nodesList, setNodesList] = useState<NodeCardData[]>(INITIAL_NODES);
@@ -146,6 +230,9 @@ export const NodesView: React.FC<NodesViewProps> = ({
 
   const [liveNode3Status, setLiveNode3Status] = useState<BackendNodeStatus | null>(null);
   const [liveNode3History, setLiveNode3History] = useState<BackendTelemetryRecord[]>([]);
+
+  // External Environmental Context (NASA POWER & SMAP)
+  const [externalContext, setExternalContext] = useState<any>(null);
 
   // Time-series graph data for the selected node
   const [graphData, setGraphData] = useState([
@@ -165,147 +252,91 @@ export const NodesView: React.FC<NodesViewProps> = ({
     if (!isLiveStreaming) return;
 
     let isMounted = true;
+    let inFlight = false;
 
     const fetchLivePhysicalNodes = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const [node1Res, history1Res, node2Res, history2Res, node3Res, history3Res] = await Promise.all([
-          apiClient.fetchNode('NODE_01'),
-          apiClient.fetchNodeHistory('NODE_01', 50),
-          apiClient.fetchNode('NODE_02'),
-          apiClient.fetchNodeHistory('NODE_02', 50),
-          apiClient.fetchNode('NODE_03'),
-          apiClient.fetchNodeHistory('NODE_03', 50),
-        ]);
-
+        const allNodesRes = await apiClient.fetchAllNodes();
         if (!isMounted) return;
 
-        // Process NODE_01
-        if (node1Res.success && node1Res.node) {
-          const n1 = node1Res.node;
-          setLiveNode1Status(n1);
+        if (allNodesRes.success && allNodesRes.nodes) {
+          const byId: Record<string, BackendNodeStatus> = {};
+          allNodesRes.nodes.forEach((n) => {
+            byId[n.node_id] = n;
+          });
 
-          setNodesList(prev => prev.map(node => {
-            if (node.id === 'node-1') {
-              const latest = n1.latest_telemetry;
-              const isOnline = n1.is_online;
-              const sensorVal = latest ? latest.sensor_voltage_v : node.value;
-              const updatedText = n1.seconds_since_last_seen !== null 
-                ? `${n1.seconds_since_last_seen} sec ago` 
-                : 'Waiting for telemetry';
-
-              return {
-                ...node,
-                status: isOnline ? 'healthy' : 'review',
-                statusText: isOnline ? 'Healthy' : 'Offline',
-                value: sensorVal,
-                confidence: isOnline ? 94 : 0,
-                updatedAgo: updatedText,
-                raw_adc: latest ? latest.raw_adc : null,
-                filtered_adc: latest ? latest.filtered_adc : null,
-                sensor_voltage_v: latest ? latest.sensor_voltage_v : null,
-                total_readings: n1.total_readings,
-                last_seen: n1.last_seen,
-                isLivePhysicalNode: true,
-              };
-            }
-            return node;
-          }));
+          const n1 = byId['NODE_01'];
+          if (n1) {
+            setLiveNode1Status(n1);
+            setNodesList(prev => prev.map(node => node.id === 'node-1' ? mapBackendNodeToCard(node, n1, 94) : node));
+          }
+          const n2 = byId['NODE_02'];
+          if (n2) {
+            setLiveNode2Status(n2);
+            setNodesList(prev => prev.map(node => node.id === 'node-2' ? mapBackendNodeToCard(node, n2, 91) : node));
+          }
+          const n3 = byId['NODE_03'];
+          if (n3) {
+            setLiveNode3Status(n3);
+            setNodesList(prev => prev.map(node => node.id === 'node-3' ? mapBackendNodeToCard(node, n3, 93) : node));
+          }
         }
+
+        const [history1Res, history2Res, history3Res] = await Promise.all([
+          apiClient.fetchNodeHistory('NODE_01', 50),
+          apiClient.fetchNodeHistory('NODE_02', 50),
+          apiClient.fetchNodeHistory('NODE_03', 50),
+        ]);
+        if (!isMounted) return;
 
         if (history1Res.success && history1Res.history && history1Res.history.length > 0) {
           setLiveNode1History(history1Res.history);
         }
-
-        // Process NODE_02
-        if (node2Res.success && node2Res.node) {
-          const n2 = node2Res.node;
-          setLiveNode2Status(n2);
-
-          setNodesList(prev => prev.map(node => {
-            if (node.id === 'node-2') {
-              const latest = n2.latest_telemetry;
-              const isOnline = n2.is_online;
-              const sensorVal = latest ? latest.sensor_voltage_v : node.value;
-              const updatedText = n2.seconds_since_last_seen !== null 
-                ? `${n2.seconds_since_last_seen} sec ago` 
-                : 'Waiting for telemetry';
-
-              return {
-                ...node,
-                status: isOnline ? 'healthy' : 'review',
-                statusText: isOnline ? 'Healthy' : 'Offline',
-                value: sensorVal,
-                confidence: isOnline ? 91 : 0,
-                updatedAgo: updatedText,
-                raw_adc: latest ? latest.raw_adc : null,
-                filtered_adc: latest ? latest.filtered_adc : null,
-                sensor_voltage_v: latest ? latest.sensor_voltage_v : null,
-                total_readings: n2.total_readings,
-                last_seen: n2.last_seen,
-                isLivePhysicalNode: true,
-              };
-            }
-            return node;
-          }));
-        }
-
         if (history2Res.success && history2Res.history && history2Res.history.length > 0) {
           setLiveNode2History(history2Res.history);
         }
-
-        // Process NODE_03
-        if (node3Res.success && node3Res.node) {
-          const n3 = node3Res.node;
-          setLiveNode3Status(n3);
-
-          setNodesList(prev => prev.map(node => {
-            if (node.id === 'node-3') {
-              const latest = n3.latest_telemetry;
-              const isOnline = n3.is_online;
-              const sensorVal = latest ? latest.sensor_voltage_v : node.value;
-              const updatedText = n3.seconds_since_last_seen !== null 
-                ? `${n3.seconds_since_last_seen} sec ago` 
-                : 'Waiting for telemetry';
-
-              return {
-                ...node,
-                status: isOnline ? 'healthy' : 'review',
-                statusText: isOnline ? 'Healthy' : 'Offline',
-                value: sensorVal,
-                confidence: isOnline ? 93 : 0,
-                updatedAgo: updatedText,
-                raw_adc: latest ? latest.raw_adc : null,
-                filtered_adc: latest ? latest.filtered_adc : null,
-                sensor_voltage_v: latest ? latest.sensor_voltage_v : null,
-                total_readings: n3.total_readings,
-                last_seen: n3.last_seen,
-                isLivePhysicalNode: true,
-              };
-            }
-            return node;
-          }));
-        }
-
         if (history3Res.success && history3Res.history && history3Res.history.length > 0) {
           setLiveNode3History(history3Res.history);
         }
-
       } catch (err) {
         console.warn('[NodesView] Failed polling backend:', err);
+      } finally {
+        inFlight = false;
       }
     };
 
     // Initial fetch
     fetchLivePhysicalNodes();
 
-    // Poll interval (every 1.5 seconds)
-    const interval = setInterval(fetchLivePhysicalNodes, 1500);
+    // Poll interval (every 1.0 second to stay synchronized with Visuals page)
+    const interval = setInterval(fetchLivePhysicalNodes, 1000);
 
     return () => {
       isMounted = false;
       clearInterval(interval);
     };
   }, [apiClient, isLiveStreaming]);
+
+  // Fetch external weather & satellite context (NASA POWER) once + every 60s
+  useEffect(() => {
+    let isMounted = true;
+    const loadExt = async () => {
+      try {
+        const extRes = await apiClient.fetchExternalContext();
+        if (isMounted && extRes.success && extRes.data) {
+          setExternalContext(extRes.data);
+        }
+      } catch (_) {}
+    };
+    loadExt();
+    const extInterval = setInterval(loadExt, 60000);
+    return () => {
+      isMounted = false;
+      clearInterval(extInterval);
+    };
+  }, [apiClient]);
 
   // 2. Map live telemetry to graph data when Node 1, Node 2, or Node 3 is selected
   useEffect(() => {
@@ -322,22 +353,50 @@ export const NodesView: React.FC<NodesViewProps> = ({
         const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
         
         const voltage = rec.sensor_voltage_v;
-        const rawNormalized = (rec.raw_adc / 4095) * 0.33;
-        const filteredNormalized = (rec.filtered_adc / 4095) * 0.33;
+        const rawV = (rec.raw_adc / 4095) * 3.3;
+        const filtV = (rec.filtered_adc / 4095) * 3.3;
 
-        return {
-          time: timeStr,
-          initial: +rawNormalized.toFixed(3),
-          peer: +(filteredNormalized * 0.98).toFixed(3),
-          corrected: +voltage.toFixed(3),
-        };
+        if (activeGraphTab === 'peer') {
+          // Tab 2: Volumetric Moisture Content (m³/m³)
+          // In-situ capacitive calibration curve: air ~2.8V -> 0.02, water ~1.1V -> 0.45
+          const rawVwc = Math.max(0.02, Math.min(0.48, +(0.45 - (rawV - 1.1) * 0.25).toFixed(3)));
+          const filtVwc = Math.max(0.02, Math.min(0.48, +(0.45 - (filtV - 1.1) * 0.25).toFixed(3)));
+          const calibVwc = Math.max(0.02, Math.min(0.48, +(0.45 - (voltage - 1.1) * 0.25).toFixed(3)));
+
+          return {
+            time: timeStr,
+            initial: rawVwc,
+            peer: filtVwc,
+            corrected: calibVwc,
+          };
+        } else if (activeGraphTab === 'context') {
+          // Tab 3: Comparative Node 1 vs Node 2 View
+          const otherHistory = isNode1 ? liveNode2History : liveNode1History;
+          const otherLatest = otherHistory && otherHistory.length > 0 ? otherHistory[0].sensor_voltage_v : voltage;
+          const peerMid = +((voltage + otherLatest) / 2).toFixed(3);
+
+          return {
+            time: timeStr,
+            initial: +voltage.toFixed(3),
+            peer: peerMid,
+            corrected: +otherLatest.toFixed(3),
+          };
+        } else {
+          // Tab 1: 'raw' - Measured Sensor Voltage & 12-Bit ADC Filtering (V)
+          return {
+            time: timeStr,
+            initial: +rawV.toFixed(3),
+            peer: +filtV.toFixed(3),
+            corrected: +voltage.toFixed(3),
+          };
+        }
       });
 
       if (mappedPoints.length > 0) {
         setGraphData(mappedPoints);
       }
     }
-  }, [activeNode, liveNode1History, liveNode2History, liveNode3History]);
+  }, [activeNode, liveNode1History, liveNode2History, liveNode3History, activeGraphTab]);
 
 
   const handleNodeClick = (node: NodeCardData) => {
@@ -373,6 +432,7 @@ export const NodesView: React.FC<NodesViewProps> = ({
   const onlineCount = (isNode1Online ? 1 : 0) + (isNode2Online ? 1 : 0) + (isNode3Online ? 1 : 0);
   const anyOnline = isNode1Online || isNode2Online || isNode3Online;
   const allOnline = isNode1Online && isNode2Online && isNode3Online;
+  const highConfidenceCount = nodesList.filter(n => n.confidence >= 80).length;
 
   // SVG Chart Geometry calculations
   const svgWidth = 900;
@@ -468,7 +528,35 @@ export const NodesView: React.FC<NodesViewProps> = ({
           </div>
 
           {/* Real-time Streaming Indicator & Toggle */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <select
+              aria-label="Experiment calibration case"
+              value={experimentCase}
+              onChange={async (e) => {
+                const nextCase = e.target.value;
+                setExperimentCase(nextCase);
+                await apiClient.updateDriftConfig({ experimentCase: nextCase });
+              }}
+              style={{
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-sand-gray)',
+                padding: '0.5rem 0.75rem',
+                borderRadius: '10px',
+                fontSize: '0.78rem',
+                fontWeight: 600,
+                color: 'var(--navy-dark)',
+                cursor: 'pointer',
+                boxShadow: 'var(--shadow-sm)',
+              }}
+            >
+              <option value="outdoor_similar">Outdoor (3+ Similar Soil + SMAP)</option>
+              <option value="outdoor_distinct">Outdoor (Distinct Soil • Flag Only)</option>
+              <option value="lab_same_soil">Lab Test (Same Soil • Peer Only)</option>
+              <option value="lab_diff_soil">Lab Test (Different Soils • No Peer)</option>
+              <option value="transported">Transported Soil Samples (No SMAP)</option>
+              <option value="injected_fault">Injected Fault Verification Test</option>
+            </select>
+
             <button
               onClick={() => setIsLiveStreaming(!isLiveStreaming)}
               style={{
@@ -653,7 +741,7 @@ export const NodesView: React.FC<NodesViewProps> = ({
             </div>
             <div>
               <h4 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--navy-dark)', margin: '0 0 2px', fontFamily: 'var(--font-heading)' }}>
-                2/3 High Confidence
+                {highConfidenceCount}/3 High Confidence
               </h4>
               <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: 0 }}>
                 Confidence ≥ 80%
@@ -696,12 +784,46 @@ export const NodesView: React.FC<NodesViewProps> = ({
               <Globe size={22} />
             </div>
             <div>
-              <h4 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--navy-dark)', margin: '0 0 2px', fontFamily: 'var(--font-heading)' }}>
-                External Context Synced
-              </h4>
-              <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: 0 }}>
-                Satellite & weather data up to date
-              </p>
+              {(() => {
+                const weather = externalContext?.weather;
+                const isStaleObs = weather ? (weather.is_observation_stale ?? ((weather.observation_age_days ?? 0) > 2)) : false;
+                const obsDate = weather?.observation_date || '--';
+                const obsAge = weather?.observation_age_days != null ? ` (${weather.observation_age_days}d lag)` : '';
+                const fetchTime = weather?.retrieved_at_utc 
+                  ? new Date(weather.retrieved_at_utc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                  : '--';
+
+                return (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <h4 style={{ fontSize: '0.98rem', fontWeight: 700, color: 'var(--navy-dark)', margin: '0', fontFamily: 'var(--font-heading)' }}>
+                        NASA POWER Weather Context
+                      </h4>
+                      <span style={{
+                        fontSize: '0.62rem',
+                        fontFamily: 'var(--font-mono)',
+                        fontWeight: 700,
+                        padding: '1px 5px',
+                        borderRadius: '4px',
+                        background: isStaleObs ? 'var(--mustard-amber-light)' : (weather ? 'var(--leaf-green-light)' : 'var(--bg-card-subtle)'),
+                        color: isStaleObs ? 'var(--mustard-amber-drift)' : (weather ? 'var(--leaf-green-calibrated)' : 'var(--text-muted)'),
+                      }}>
+                        {weather ? (isStaleObs ? 'STALE OBSERVATION' : 'FRESH OBSERVATION') : 'SYNCING'}
+                      </span>
+                    </div>
+
+                    <p style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', margin: '2px 0 0', fontFamily: 'var(--font-mono)' }}>
+                      {weather?.temperature_c !== undefined 
+                        ? `${weather.temperature_c}°C • Rain: ${weather.precipitation_mm_day || 0} mm/day • RH: ${weather.relative_humidity_pct || '--'}%`
+                        : 'Palouse Site (46.78°N, -117.08°W)'}
+                    </p>
+
+                    <div style={{ fontSize: '0.69rem', color: 'var(--text-secondary)', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
+                      Observed: <strong>{obsDate}</strong>{obsAge} • Fetched: <strong>{fetchTime}</strong>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -743,8 +865,15 @@ export const NodesView: React.FC<NodesViewProps> = ({
         }}>
           {allDisplayNodes.map((node) => {
             const isSelected = activeNode === node.id;
-            const isHealthy = node.status === 'healthy';
             const isPhysicalLive = !!node.isLivePhysicalNode;
+            const isNodeOnline = isPhysicalLive 
+              ? (node.id === 'node-1' 
+                  ? (liveNode1Status?.is_online ?? false) 
+                  : node.id === 'node-2' 
+                    ? (liveNode2Status?.is_online ?? false) 
+                    : (liveNode3Status?.is_online ?? false))
+              : true;
+            const isHealthy = isNodeOnline && node.status === 'healthy';
 
             return (
               <div
@@ -819,13 +948,19 @@ export const NodesView: React.FC<NodesViewProps> = ({
                           fontSize: '0.65rem',
                           fontFamily: 'var(--font-mono)',
                           fontWeight: 700,
-                          background: isHealthy ? 'var(--leaf-green-light)' : 'var(--mustard-amber-light)',
-                          color: isHealthy ? 'var(--leaf-green-calibrated)' : 'var(--mustard-amber-drift)',
+                          background: !isNodeOnline
+                            ? 'var(--bg-card-subtle)'
+                            : isHealthy ? 'var(--leaf-green-light)' : 'var(--mustard-amber-light)',
+                          color: !isNodeOnline
+                            ? 'var(--text-muted)'
+                            : isHealthy ? 'var(--leaf-green-calibrated)' : 'var(--mustard-amber-drift)',
                           padding: '2px 6px',
                           borderRadius: '4px',
-                          border: '1px solid rgba(69, 186, 130, 0.3)',
+                          border: !isNodeOnline
+                            ? '1px solid var(--border-sand-gray)'
+                            : '1px solid rgba(69, 186, 130, 0.3)',
                         }}>
-                          ESP32-C6 LIVE
+                          {isNodeOnline ? 'ESP32-C6 LIVE' : 'ESP32-C6 OFFLINE'}
                         </span>
                       )}
                     </div>
@@ -835,9 +970,57 @@ export const NodesView: React.FC<NodesViewProps> = ({
                   </div>
                 </div>
 
-                {/* Status Pill Badge (Exact from Image 2) */}
-                <div style={{ marginBottom: '1.25rem' }}>
-                  {isHealthy ? (
+                {/* Status Pill Badge (Dynamic Priority 4 States) */}
+                <div style={{ marginBottom: '1rem' }}>
+                  {!isNodeOnline ? (
+                    <span style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      background: 'var(--bg-card-subtle)',
+                      border: '1px solid var(--border-sand-gray)',
+                      color: 'var(--text-muted)',
+                      padding: '4px 10px',
+                      borderRadius: '16px',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                    }}>
+                      <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--text-muted)' }} />
+                      <span>Offline (Waiting for packet)</span>
+                    </span>
+                  ) : node.manual_review_flag ? (
+                    <span style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      background: isDark ? 'rgba(179, 58, 58, 0.18)' : 'var(--earth-red-light)',
+                      border: '1px solid rgba(179, 58, 58, 0.45)',
+                      color: 'var(--earth-red-alert)',
+                      padding: '4px 10px',
+                      borderRadius: '16px',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                    }}>
+                      <AlertTriangle size={13} />
+                      <span>{node.is_ambiguous ? 'Manual Review (Ambiguous Pair)' : 'Manual Review Required'}</span>
+                    </span>
+                  ) : node.drift_status === 'suspected_drift' ? (
+                    <span style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      background: isDark ? 'rgba(245, 184, 56, 0.15)' : 'var(--mustard-amber-light)',
+                      border: '1px solid rgba(217, 154, 24, 0.45)',
+                      color: 'var(--mustard-amber-drift)',
+                      padding: '4px 10px',
+                      borderRadius: '16px',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                    }}>
+                      <span>⚡</span>
+                      <span>Suspected Drift (Score: {node.drift_score?.toFixed(2) ?? '0.4+'})</span>
+                    </span>
+                  ) : isHealthy ? (
                     <span style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -851,29 +1034,28 @@ export const NodesView: React.FC<NodesViewProps> = ({
                       fontWeight: 700,
                     }}>
                       <span>🌿</span>
-                      <span>Healthy</span>
+                      <span>Normal Operation</span>
                     </span>
                   ) : (
                     <span style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.4rem',
-                      background: isDark ? 'rgba(245, 184, 56, 0.12)' : 'var(--mustard-amber-light)',
-                      border: '1px solid rgba(217, 154, 24, 0.45)',
-                      color: 'var(--mustard-amber-drift)',
+                      background: 'var(--bg-card-subtle)',
+                      border: '1px solid var(--border-sand-gray)',
+                      color: 'var(--text-muted)',
                       padding: '4px 10px',
                       borderRadius: '16px',
                       fontSize: '0.76rem',
                       fontWeight: 700,
                     }}>
-                      <AlertTriangle size={13} />
-                      <span>Verification recommended</span>
+                      <span>Offline / Waiting</span>
                     </span>
                   )}
                 </div>
 
                 {/* Big Primary Metric Value */}
-                <div style={{ marginBottom: '0.5rem' }}>
+                <div style={{ marginBottom: isPhysicalLive ? '0.35rem' : '0.5rem' }}>
                   <span style={{
                     fontSize: '1.9rem',
                     fontWeight: 800,
@@ -887,6 +1069,126 @@ export const NodesView: React.FC<NodesViewProps> = ({
                     {isPhysicalLive ? 'V' : 'm³/m³'}
                   </span>
                 </div>
+
+                {/* Estimated Volumetric Water Content badge for live hardware */}
+                {isPhysicalLive && node.sensor_voltage_v !== undefined && node.sensor_voltage_v !== null && (
+                  <div style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    fontSize: '0.74rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--leaf-green-calibrated)',
+                    background: isDark ? 'rgba(69, 186, 130, 0.12)' : 'var(--leaf-green-light)',
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    marginBottom: '0.45rem',
+                    fontWeight: 700,
+                  }}>
+                    <span>💧 Est. Moisture:</span>
+                    <span>{node.initial_moisture_vwc !== undefined && node.initial_moisture_vwc !== null ? `${node.initial_moisture_vwc.toFixed(3)} m³/m³` : `${Math.max(0.02, Math.min(0.48, +(0.45 - (node.sensor_voltage_v - 1.1) * 0.25).toFixed(3)))} m³/m³`}</span>
+                  </div>
+                )}
+
+                {/* Priority 4: Discrepancy & Peer Reference */}
+                {isPhysicalLive && node.delta_peer !== undefined && node.delta_peer !== null && (
+                  <div style={{
+                    fontSize: '0.72rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: Math.abs(node.delta_peer) >= 0.05 ? 'var(--mustard-amber-drift)' : 'var(--text-secondary)',
+                    background: 'var(--bg-card-subtle)',
+                    padding: '3px 8px',
+                    borderRadius: '6px',
+                    marginBottom: '0.45rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                  }}>
+                    <span>Peer Ref: <strong>{node.peer_reference_vwc != null ? `${node.peer_reference_vwc.toFixed(3)} m³/m³` : 'N/A'}</strong></span>
+                    <span>Δ Peer: <strong>{node.delta_peer > 0 ? `+${node.delta_peer.toFixed(3)}` : node.delta_peer.toFixed(3)}</strong></span>
+                  </div>
+                )}
+
+                {/* Ambiguous 2-node discrepancy notice */}
+                {isPhysicalLive && isNodeOnline && node.is_ambiguous && Math.abs(node.delta_peer || 0) >= 0.05 && (
+                  <div style={{
+                    fontSize: '0.67rem',
+                    fontFamily: 'var(--font-heading)',
+                    color: 'var(--earth-red-alert)',
+                    background: isDark ? 'rgba(179, 58, 58, 0.15)' : 'var(--earth-red-light)',
+                    padding: '3px 6px',
+                    borderRadius: '4px',
+                    marginBottom: '0.55rem',
+                    fontWeight: 600,
+                    lineHeight: 1.25,
+                  }}>
+                    Ambiguous 2-Node Discrepancy: Both nodes differ by ≥ 0.05 m³/m³. Neither node is auto-corrected without 3rd peer consensus or lab ground truth.
+                  </div>
+                )}
+
+                {/* Exception 5a: >5 Variable drifts within 500m in 1 hr */}
+                {isPhysicalLive && isNodeOnline && node.high_variability_500m_1h && (
+                  <div style={{
+                    fontSize: '0.68rem',
+                    fontFamily: 'var(--font-heading)',
+                    color: 'var(--earth-red-alert)',
+                    background: isDark ? 'rgba(179, 58, 58, 0.18)' : 'var(--earth-red-light)',
+                    padding: '4px 7px',
+                    borderRadius: '6px',
+                    marginBottom: '0.5rem',
+                    fontWeight: 700,
+                    lineHeight: 1.25,
+                  }}>
+                    Manual Checkup Required: {node.variability_events_1h} drift shifts (&gt;5) within 500 m in 1 hr.
+                  </div>
+                )}
+
+                {/* Exception 5b: Static probe while peers change -> show peer-imputed comparison */}
+                {isPhysicalLive && isNodeOnline && node.peers_changing_while_static && (
+                  <div style={{
+                    fontSize: '0.68rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--mustard-amber-drift)',
+                    background: isDark ? 'rgba(245, 184, 56, 0.16)' : 'var(--mustard-amber-light)',
+                    padding: '4px 7px',
+                    borderRadius: '6px',
+                    marginBottom: '0.5rem',
+                    fontWeight: 700,
+                    lineHeight: 1.25,
+                  }}>
+                    Static Probe vs Changing Peers: Peer Imputed VWC = {node.peer_imputed_vwc?.toFixed(3) ?? '--'} m³/m³ (Inspect probe)
+                  </div>
+                )}
+
+                {/* Exception 5c / Step 5 Calibration offset feedback */}
+                {isPhysicalLive && isNodeOnline && node.calibration_action === 'applied' && (
+                  <div style={{
+                    fontSize: '0.68rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--leaf-green-calibrated)',
+                    background: isDark ? 'rgba(69, 186, 130, 0.14)' : 'var(--leaf-green-light)',
+                    padding: '4px 7px',
+                    borderRadius: '6px',
+                    marginBottom: '0.5rem',
+                    fontWeight: 700,
+                  }}>
+                    Auto-Calibrated: {node.corrected_moisture_vwc?.toFixed(3)} m³/m³ (b̂={node.offset_b_hat?.toFixed(3) ?? '0.000'}, C={(node.recalibration_confidence ?? 0).toFixed(2)})
+                  </div>
+                )}
+
+                {isPhysicalLive && isNodeOnline && node.ratio_exception_suppressed && (
+                  <div style={{
+                    fontSize: '0.68rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--indigo-peer)',
+                    background: isDark ? 'rgba(110, 145, 218, 0.16)' : 'var(--indigo-peer-light)',
+                    padding: '4px 7px',
+                    borderRadius: '6px',
+                    marginBottom: '0.5rem',
+                    fontWeight: 700,
+                  }}>
+                    Plot Moist/Dry Ratio Balanced ({node.moist_dry_ratio?.toFixed(2)} in [0.5–1.5]) • Alert Suppressed
+                  </div>
+                )}
 
                 {/* Confidence Level Subtext & Raw ADC metrics */}
                 <div style={{
@@ -1057,8 +1359,8 @@ export const NodesView: React.FC<NodesViewProps> = ({
                 padding: '0.45rem 1rem',
                 borderRadius: '8px',
                 border: 'none',
-                background: activeGraphTab === 'raw' ? 'var(--navy-dark)' : 'transparent',
-                color: activeGraphTab === 'raw' ? '#FFFDF8' : 'var(--text-secondary)',
+                background: activeGraphTab === 'raw' ? (isDark ? 'var(--bg-accent-light)' : 'var(--navy-dark)') : 'transparent',
+                color: activeGraphTab === 'raw' ? (isDark ? 'var(--navy-dark)' : '#FFFDF8') : 'var(--text-secondary)',
                 fontSize: '0.8rem',
                 fontWeight: activeGraphTab === 'raw' ? 700 : 500,
                 cursor: 'pointer',
@@ -1074,8 +1376,8 @@ export const NodesView: React.FC<NodesViewProps> = ({
                 padding: '0.45rem 1rem',
                 borderRadius: '8px',
                 border: 'none',
-                background: activeGraphTab === 'peer' ? 'var(--navy-dark)' : 'transparent',
-                color: activeGraphTab === 'peer' ? '#FFFDF8' : 'var(--text-secondary)',
+                background: activeGraphTab === 'peer' ? (isDark ? 'var(--bg-accent-light)' : 'var(--navy-dark)') : 'transparent',
+                color: activeGraphTab === 'peer' ? (isDark ? 'var(--navy-dark)' : '#FFFDF8') : 'var(--text-secondary)',
                 fontSize: '0.8rem',
                 fontWeight: activeGraphTab === 'peer' ? 700 : 500,
                 cursor: 'pointer',
@@ -1091,8 +1393,8 @@ export const NodesView: React.FC<NodesViewProps> = ({
                 padding: '0.45rem 1rem',
                 borderRadius: '8px',
                 border: 'none',
-                background: activeGraphTab === 'context' ? 'var(--navy-dark)' : 'transparent',
-                color: activeGraphTab === 'context' ? '#FFFDF8' : 'var(--text-secondary)',
+                background: activeGraphTab === 'context' ? (isDark ? 'var(--bg-accent-light)' : 'var(--navy-dark)') : 'transparent',
+                color: activeGraphTab === 'context' ? (isDark ? 'var(--navy-dark)' : '#FFFDF8') : 'var(--text-secondary)',
                 fontSize: '0.8rem',
                 fontWeight: activeGraphTab === 'context' ? 700 : 500,
                 cursor: 'pointer',
@@ -1114,7 +1416,13 @@ export const NodesView: React.FC<NodesViewProps> = ({
           marginBottom: '0.85rem',
         }}>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-            {selectedNodeObj.isLivePhysicalNode ? 'Measured Voltage & Scaled ADC' : 'Volumetric Water Content (m³/m³)'}
+            {activeGraphTab === 'peer' 
+              ? 'Volumetric Water Content (m³/m³)'
+              : activeGraphTab === 'context'
+                ? 'Multi-Node Comparative Telemetry (V)'
+                : selectedNodeObj.isLivePhysicalNode 
+                  ? 'Measured Sensor Voltage & 12-Bit ADC Filtering (V)' 
+                  : 'Volumetric Water Content (m³/m³)'}
           </div>
 
           {/* Legend Items */}
@@ -1126,7 +1434,13 @@ export const NodesView: React.FC<NodesViewProps> = ({
                 borderTop: '2.5px dashed var(--terracotta-raw)',
                 display: 'inline-block',
               }} />
-              <span style={{ color: 'var(--terracotta-raw)', fontWeight: 600 }}>-- Initial estimate (Raw ADC)</span>
+              <span style={{ color: 'var(--terracotta-raw)', fontWeight: 600 }}>
+                {activeGraphTab === 'peer' 
+                  ? '-- Raw VWC Estimate'
+                  : activeGraphTab === 'context'
+                    ? `-- ${selectedNodeObj.name} (Active)`
+                    : '-- Raw ADC Voltage'}
+              </span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -1137,7 +1451,13 @@ export const NodesView: React.FC<NodesViewProps> = ({
                 display: 'inline-block',
                 borderRadius: '2px',
               }} />
-              <span style={{ color: 'var(--indigo-peer)', fontWeight: 600 }}>- Peer estimate (Filtered)</span>
+              <span style={{ color: 'var(--indigo-peer)', fontWeight: 600 }}>
+                {activeGraphTab === 'peer'
+                  ? '- Filtered VWC Estimate'
+                  : activeGraphTab === 'context'
+                    ? '- Spatial Mesh Consensus'
+                    : '- Filtered ADC Voltage'}
+              </span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -1147,7 +1467,13 @@ export const NodesView: React.FC<NodesViewProps> = ({
                 borderTop: '2.5px dashed var(--leaf-green-calibrated)',
                 display: 'inline-block',
               }} />
-              <span style={{ color: 'var(--leaf-green-calibrated)', fontWeight: 700 }}>-- Corrected estimate</span>
+              <span style={{ color: 'var(--leaf-green-calibrated)', fontWeight: 700 }}>
+                {activeGraphTab === 'peer'
+                  ? '-- Calibrated VWC'
+                  : activeGraphTab === 'context'
+                    ? `-- Peer (${selectedNodeObj.id === 'node-1' ? 'Node 2' : 'Node 1'})`
+                    : '-- Calibrated Sensor Voltage'}
+              </span>
             </div>
           </div>
         </div>
@@ -1283,7 +1609,7 @@ export const NodesView: React.FC<NodesViewProps> = ({
                   filter="drop-shadow(0 2px 5px rgba(0,0,0,0.12))"
                 />
                 <text x="8" y="17" fontSize="11" fontWeight="700" fontFamily="var(--font-mono)" fill="var(--navy-dark)">
-                  {latestPoint.corrected.toFixed(3)} {selectedNodeObj.isLivePhysicalNode ? 'V' : 'm³/m³'}
+                  {latestPoint.corrected.toFixed(3)} {activeGraphTab === 'peer' ? 'm³/m³' : selectedNodeObj.isLivePhysicalNode ? 'V' : 'm³/m³'}
                 </text>
                 <text x="85" y="17" fontSize="9" fontWeight="600" fill="var(--leaf-green-calibrated)">
                   Live Reading

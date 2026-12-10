@@ -3,16 +3,23 @@ import cors from 'cors';
 import os from 'os';
 import { TelemetryStorage } from './storage.js';
 import { createTelemetryRouter } from './routes/telemetry.js';
+import { ExternalDataManager } from './external_data.js';
 
 // Configuration
 const PORT = parseInt(process.env.PORT || '5000', 10);
 const HOST = '0.0.0.0';
-const NODE_TIMEOUT_MS = parseInt(process.env.NODE_TIMEOUT_MS || '30000', 10);
+const NODE_TIMEOUT_MS = parseInt(process.env.NODE_TIMEOUT_MS || '5000', 10);
 
 const app = express();
 
-// Initialize Local Storage
-const storage = new TelemetryStorage();
+// Initialize External Environmental Data Manager (NASA POWER & SMAP)
+const externalDataManager = new ExternalDataManager();
+
+// Initialize Local Storage with External Data Manager
+const storage = new TelemetryStorage({
+  externalDataManager,
+  driftConfig: { maxFreshnessMs: NODE_TIMEOUT_MS },
+});
 
 // Middleware
 app.use(cors({

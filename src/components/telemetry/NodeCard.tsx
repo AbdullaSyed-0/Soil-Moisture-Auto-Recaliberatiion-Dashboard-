@@ -9,6 +9,7 @@ interface NodeCardProps {
   telemetry?: CanonicalTelemetry;
   isSelected: boolean;
   onSelect: () => void;
+  theme?: 'light' | 'dark';
 }
 
 export const NodeCard: React.FC<NodeCardProps> = ({
@@ -16,12 +17,15 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   telemetry,
   isSelected,
   onSelect,
+  theme = 'light',
 }) => {
+  const isDark = theme === 'dark';
+
   if (!telemetry) {
     return (
-      <div className="card" style={{ padding: '1.25rem', opacity: 0.6 }}>
+      <div className="card" style={{ padding: '1.5rem', borderRadius: '20px', opacity: 0.6 }}>
         <SoilProfileAccent depthCm={metadata.depthCm} soilLayer={metadata.soilLayer} />
-        <h3 style={{ fontSize: '1rem', marginTop: '0.75rem' }}>{metadata.name}</h3>
+        <h3 style={{ fontSize: '1rem', marginTop: '0.75rem', fontFamily: 'var(--font-heading)', color: 'var(--navy-dark)' }}>{metadata.name}</h3>
         <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No telemetry frames received yet.</p>
       </div>
     );
@@ -35,7 +39,8 @@ export const NodeCard: React.FC<NodeCardProps> = ({
       onClick={onSelect}
       className={`card ${isDrifting && isTargetNode ? 'drifting-node-halo' : ''}`}
       style={{
-        padding: '1.25rem',
+        padding: '1.6rem 1.75rem',
+        borderRadius: '20px',
         cursor: 'pointer',
         border: isSelected
           ? '2px solid var(--leaf-green-calibrated)'
@@ -45,8 +50,10 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         position: 'relative',
         display: 'flex',
         flexDirection: 'column',
-        gap: '0.85rem',
-        background: isSelected ? '#FFFEFA' : 'var(--bg-card)',
+        gap: '1rem',
+        background: isSelected ? (isDark ? 'rgba(69, 186, 130, 0.12)' : 'var(--bg-card)') : 'var(--bg-card)',
+        boxShadow: isSelected ? 'var(--shadow-md)' : 'var(--shadow-sm)',
+        transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
       }}
     >
       {/* Soil Strata Indicator Accent */}
@@ -102,9 +109,9 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         display: 'grid',
         gridTemplateColumns: '1fr 1fr',
         gap: '0.65rem',
-        background: 'var(--bg-sand)',
-        padding: '0.75rem',
-        borderRadius: '8px',
+        background: isDark ? 'rgba(32, 44, 56, 0.4)' : 'var(--bg-sand)',
+        padding: '0.85rem',
+        borderRadius: '12px',
         border: '1px solid var(--border-sand-gray)',
       }}>
         {/* Raw Sensor Estimate */}
@@ -155,14 +162,14 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         fontFamily: 'var(--font-mono)',
         color: 'var(--text-secondary)',
       }}>
-        <div style={{ background: 'var(--bg-card-subtle)', padding: '0.35rem 0.5rem', borderRadius: '4px' }}>
+        <div style={{ background: isDark ? 'rgba(32, 44, 56, 0.6)' : 'var(--bg-card-subtle)', padding: '0.45rem 0.6rem', borderRadius: '8px' }}>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>PEER DISAGREE</div>
           <div style={{ fontWeight: 600, color: telemetry.peer_disagreement_score > 0.05 ? 'var(--mustard-amber-drift)' : 'var(--navy-dark)' }}>
             {telemetry.peer_disagreement_score.toFixed(3)} m³/m³
           </div>
         </div>
 
-        <div style={{ background: 'var(--bg-card-subtle)', padding: '0.35rem 0.5rem', borderRadius: '4px' }}>
+        <div style={{ background: isDark ? 'rgba(32, 44, 56, 0.6)' : 'var(--bg-card-subtle)', padding: '0.45rem 0.6rem', borderRadius: '8px' }}>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>BATTERY SUPPLY</div>
           <div style={{ fontWeight: 600, color: 'var(--navy-dark)', display: 'flex', alignItems: 'center', gap: '3px' }}>
             <BatteryCharging size={12} color="var(--leaf-green-calibrated)" />
@@ -170,7 +177,7 @@ export const NodeCard: React.FC<NodeCardProps> = ({
           </div>
         </div>
 
-        <div style={{ background: 'var(--bg-card-subtle)', padding: '0.35rem 0.5rem', borderRadius: '4px' }}>
+        <div style={{ background: isDark ? 'rgba(32, 44, 56, 0.6)' : 'var(--bg-card-subtle)', padding: '0.45rem 0.6rem', borderRadius: '8px' }}>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>ZIGBEE LINK</div>
           <div style={{ fontWeight: 600, color: 'var(--navy-dark)', display: 'flex', alignItems: 'center', gap: '3px' }}>
             <Radio size={12} color="var(--indigo-peer)" />

@@ -66,8 +66,10 @@ export const ApiConfigModal: React.FC<ApiConfigModalProps> = ({
       <div className="card" style={{
         maxWidth: '520px',
         width: '100%',
-        padding: '1.5rem',
-        background: '#FFFDF8',
+        padding: '1.75rem',
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border-sand-gray)',
+        borderRadius: '20px',
         boxShadow: 'var(--shadow-lg)',
       }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid var(--border-sand-gray)', paddingBottom: '0.75rem' }}>

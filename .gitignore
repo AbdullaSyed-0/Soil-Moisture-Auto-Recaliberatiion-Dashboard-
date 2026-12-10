@@ -23,21 +23,12 @@ dist-ssr
 *.sln
 *.sw?
 
-# Datasets (exceed GitHub size limits)
+# Large research datasets & nested backup
 agronomy_data/
 CAF_Sensor_Dataset_2/
-
-# Duplicate unzipped subfolder
 Soil-Moisture-Auto-Recaliberatiion-Dashboard--main/
 
-# Python cache & environments
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-venv/
-env/
-
-# Environment variables
-.env
-.env.*
+# Runtime telemetry database & temp files
+server/data/*.json
+server/data/*.tmp
+*.tmp

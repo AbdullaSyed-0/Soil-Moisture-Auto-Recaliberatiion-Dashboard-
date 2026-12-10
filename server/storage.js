@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { DriftEngine } from './drift_engine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,8 +18,13 @@ export class TelemetryStorage {
     this.dataDir = options.dataDir || DATA_DIR;
     this.dbFile = options.dbFile || DB_FILE;
     this.calibrationDbFile = options.calibrationDbFile || CALIBRATION_DB_FILE;
-    this.maxHistoryPerNode = options.maxHistoryPerNode || 5000;
+    this.maxHistoryPerNode = options.maxHistoryPerNode || 1000;
+    this._isWritingDb = false;
     
+    // Evidence-based drift detection & self-calibration engine
+    this.driftEngine = new DriftEngine(options.driftConfig || {});
+    this.externalDataManager = options.externalDataManager || null;
+
     // In-memory data store for live telemetry
     this.nodes = {}; // { [node_id]: { node_id, first_seen_utc, last_seen_utc, total_readings, latest_telemetry } }
     this.history = {}; // { [node_id]: Array<TelemetryRecord> }
@@ -57,7 +63,9 @@ export class TelemetryStorage {
             this.nodes = { ...this.nodes, ...parsed.nodes };
           }
           if (parsed.history) {
-            this.history = { ...this.history, ...parsed.history };
+            for (const [nid, list] of Object.entries(parsed.history)) {
+              this.history[nid] = Array.isArray(list) ? list.slice(-this.maxHistoryPerNode) : [];
+            }
           }
           console.log(`[Storage] Loaded persistent live telemetry database from ${this.dbFile}`);
         }
@@ -90,36 +98,61 @@ export class TelemetryStorage {
   }
 
   _persistToDisk() {
-    try {
-      const dataToSave = {
-        version: '1.0.0',
-        last_persisted_utc: new Date().toISOString(),
-        nodes: this.nodes,
-        history: this.history,
-      };
-      // Atomic write via temp file
-      const tempFile = `${this.dbFile}.tmp`;
-      fs.writeFileSync(tempFile, JSON.stringify(dataToSave, null, 2), 'utf8');
-      fs.renameSync(tempFile, this.dbFile);
-    } catch (err) {
-      console.error(`[Storage] Error persisting telemetry to disk: ${err.message}`);
+    if (this._persistTimer || this._isWritingDb) {
+      return; // Throttled async flush every 5s so live telemetry ingestion & reads stay non-blocking
     }
+    this._persistTimer = setTimeout(async () => {
+      this._persistTimer = null;
+      this._isWritingDb = true;
+      try {
+        const dataToSave = {
+          version: '1.0.0',
+          last_persisted_utc: new Date().toISOString(),
+          nodes: this.nodes,
+          history: this.history,
+        };
+        const tempFile = `${this.dbFile}.${process.pid}.tmp`;
+        // Compact JSON (no pretty-print) + async write keeps event loop responsive
+        await fs.promises.writeFile(tempFile, JSON.stringify(dataToSave), 'utf8');
+        try {
+          await fs.promises.rename(tempFile, this.dbFile);
+        } catch (renameErr) {
+          await fs.promises.copyFile(tempFile, this.dbFile);
+          try { await fs.promises.unlink(tempFile); } catch (_) {}
+        }
+      } catch (err) {
+        console.error(`[Storage] Error persisting telemetry to disk: ${err.message}`);
+      } finally {
+        this._isWritingDb = false;
+      }
+    }, 5000);
   }
 
   _persistCalibrationToDisk() {
-    try {
-      const dataToSave = {
-        version: '1.0.0',
-        last_persisted_utc: new Date().toISOString(),
-        total_records: this.calibrationRecords.length,
-        records: this.calibrationRecords,
-      };
-      const tempFile = `${this.calibrationDbFile}.tmp`;
-      fs.writeFileSync(tempFile, JSON.stringify(dataToSave, null, 2), 'utf8');
-      fs.renameSync(tempFile, this.calibrationDbFile);
-    } catch (err) {
-      console.error(`[Storage] Error persisting calibration to disk: ${err.message}`);
+    if (this._persistCalibTimer) {
+      return;
     }
+    this._persistCalibTimer = setTimeout(() => {
+      this._persistCalibTimer = null;
+      try {
+        const dataToSave = {
+          version: '1.0.0',
+          last_persisted_utc: new Date().toISOString(),
+          total_records: this.calibrationRecords.length,
+          records: this.calibrationRecords,
+        };
+        const tempFile = `${this.calibrationDbFile}.${process.pid}.tmp`;
+        fs.writeFileSync(tempFile, JSON.stringify(dataToSave, null, 2), 'utf8');
+        try {
+          fs.renameSync(tempFile, this.calibrationDbFile);
+        } catch (renameErr) {
+          fs.copyFileSync(tempFile, this.calibrationDbFile);
+          try { fs.unlinkSync(tempFile); } catch (_) {}
+        }
+      } catch (err) {
+        console.error(`[Storage] Error persisting calibration to disk: ${err.message}`);
+      }
+    }, 100);
   }
 
   /**
@@ -139,11 +172,38 @@ export class TelemetryStorage {
       sensor_voltage_v: validatedData.sensor_voltage_v,
     };
 
-    // Include optional calibration metadata if present on standard stream
+    // Include optional calibration & spatial metadata if present on standard stream
     if (validatedData.sample_id) record.sample_id = validatedData.sample_id;
     if (validatedData.soil_batch_id) record.soil_batch_id = validatedData.soil_batch_id;
     if (validatedData.calibration_phase) record.calibration_phase = validatedData.calibration_phase;
     if (validatedData.reference_vwc_m3_m3 !== undefined) record.reference_vwc_m3_m3 = validatedData.reference_vwc_m3_m3;
+    if (validatedData.latitude !== undefined) record.latitude = validatedData.latitude;
+    if (validatedData.longitude !== undefined) record.longitude = validatedData.longitude;
+
+    // Incorporate real external weather & SMAP reference context if available
+    const weatherCache = this.externalDataManager?.weatherCache;
+    const smapSeries = this.externalDataManager?.getSmapSeries?.() || [];
+    const autoCtx = (weatherCache || smapSeries.length > 0) ? {
+      precipitation_mm: weatherCache?.precipitation_mm_day ?? null,
+      temperature_c: weatherCache?.temperature_c ?? null,
+      smap_series: smapSeries,
+    } : null;
+
+    const envCtx = validatedData.env_context
+      ? { ...(autoCtx || {}), ...validatedData.env_context }
+      : autoCtx;
+
+    // Perform Evidence-Based Drift Detection & Self-Calibration Evaluation
+    const driftEval = this.driftEngine.evaluateNode(
+      nodeId,
+      validatedData,
+      this.nodes,
+      this.history,
+      envCtx
+    );
+
+    // Merge evaluation output into record
+    Object.assign(record, driftEval);
 
     // Ensure node registry entry exists
     if (!this.nodes[nodeId]) {
@@ -310,7 +370,7 @@ export class TelemetryStorage {
   /**
    * Get all registered nodes with dynamic online/offline status
    */
-  getAllNodes(timeoutMs = 30000) {
+  getAllNodes(timeoutMs = 5000) {
     const now = Date.now();
     const result = [];
 
@@ -351,7 +411,7 @@ export class TelemetryStorage {
   /**
    * Get specific node status and latest telemetry
    */
-  getNode(nodeId, timeoutMs = 30000) {
+  getNode(nodeId, timeoutMs = 5000) {
     const normalizedId = (nodeId || '').trim().toUpperCase();
     const entry = this.nodes[normalizedId];
 
@@ -405,7 +465,7 @@ export class TelemetryStorage {
   /**
    * Database statistics
    */
-  getStats(timeoutMs = 30000) {
+  getStats(timeoutMs = 5000) {
     const all = this.getAllNodes(timeoutMs);
     const onlineNodes = all.filter(n => n.is_online).length;
     let totalReadings = 0;
@@ -423,5 +483,155 @@ export class TelemetryStorage {
       calibration_db_file_path: this.calibrationDbFile,
       timeout_configured_ms: timeoutMs,
     };
+  }
+
+  /**
+   * Drift Detection & Calibration status across active nodes
+   */
+  getDriftStatus(timeoutMs = 5000) {
+    const all = this.getAllNodes(timeoutMs);
+    const trackedNodes = {};
+
+    for (const n of all) {
+      if (n.latest_telemetry) {
+        trackedNodes[n.node_id] = {
+          is_online: n.is_online,
+          seconds_since_last_seen: n.seconds_since_last_seen,
+          initial_moisture_vwc: n.latest_telemetry.initial_moisture_vwc,
+          peer_reference_vwc: n.latest_telemetry.peer_reference_vwc,
+          delta_peer: n.latest_telemetry.delta_peer,
+          peer_method: n.latest_telemetry.peer_method,
+          is_ambiguous: n.latest_telemetry.is_ambiguous,
+          experiment_case: n.latest_telemetry.experiment_case,
+          smoothed_drift_vwc: n.latest_telemetry.smoothed_drift_vwc,
+          peer_spread_vwc: n.latest_telemetry.peer_spread_vwc,
+          offset_b_hat: n.latest_telemetry.offset_b_hat,
+          calibration_action: n.latest_telemetry.calibration_action,
+          recalibration_confidence: n.latest_telemetry.recalibration_confidence,
+          smap_correlation: n.latest_telemetry.smap_correlation,
+          variability_events_1h: n.latest_telemetry.variability_events_1h,
+          high_variability_500m_1h: n.latest_telemetry.high_variability_500m_1h,
+          moist_dry_ratio: n.latest_telemetry.moist_dry_ratio,
+          ratio_exception_suppressed: n.latest_telemetry.ratio_exception_suppressed,
+          peers_changing_while_static: n.latest_telemetry.peers_changing_while_static,
+          peer_imputed_vwc: n.latest_telemetry.peer_imputed_vwc,
+          drift_score: n.latest_telemetry.drift_score,
+          drift_status: n.latest_telemetry.drift_status,
+          drift_type: n.latest_telemetry.drift_type,
+          drift_magnitude: n.latest_telemetry.drift_magnitude,
+          corrected_moisture_vwc: n.latest_telemetry.corrected_moisture_vwc,
+          confidence_score: n.latest_telemetry.confidence_score,
+          manual_review_flag: n.latest_telemetry.manual_review_flag,
+          reason_code: n.latest_telemetry.reason_code,
+        };
+      }
+    }
+
+    return {
+      success: true,
+      timestamp_utc: new Date().toISOString(),
+      config: this.driftEngine.getConfig(),
+      offset_history: this.driftEngine.getOffsetHistory(25),
+      tracked_nodes: trackedNodes,
+    };
+  }
+
+  /**
+   * Operator-triggered software recalibration of currently live nodes
+   * Uses 3+ peer median when available, or breaks 2-node ties using location-based NASA Surface VWC
+   */
+  recalibrateLiveNodes(targetNodeId = null, timeoutMs = 5000) {
+    const all = this.getAllNodes(timeoutMs).filter(n => n.is_online && n.latest_telemetry);
+    const nasaRefVwc =
+      this.externalDataManager?.weatherCache?.nasa_surface_vwc ??
+      this.externalDataManager?.smapStatus?.latest_surface_vwc ??
+      null;
+
+    if (all.length === 0) {
+      return { recalibrated: [], nasa_ref_vwc: nasaRefVwc, message: 'No live nodes currently online.' };
+    }
+
+    const vwcs = all.map(n => ({
+      nodeId: n.node_id,
+      vwc: this.driftEngine.voltageToVwc(n.latest_telemetry.sensor_voltage_v, n.latest_telemetry.raw_adc),
+    }));
+
+    const sortedVals = vwcs.map(x => x.vwc).sort((a, b) => a - b);
+    const mid = Math.floor(sortedVals.length / 2);
+    const medianVwc = sortedVals.length % 2 !== 0
+      ? sortedVals[mid]
+      : (sortedVals[mid - 1] + sortedVals[mid]) / 2;
+
+    const updated = [];
+
+    if (targetNodeId) {
+      const norm = targetNodeId.trim().toUpperCase();
+      const target = vwcs.find(x => x.nodeId === norm);
+      if (target) {
+        const peers = vwcs.filter(x => x.nodeId !== norm);
+        const refVwc = peers.length > 0
+          ? peers.reduce((acc, p) => acc + p.vwc, 0) / peers.length
+          : (nasaRefVwc ?? target.vwc);
+        const offset = this.driftEngine.setManualOffset(norm, target.vwc - refVwc);
+        updated.push({ node_id: norm, old_vwc: target.vwc, target_ref_vwc: Math.round(refVwc * 1000) / 1000, offset_b_hat: offset });
+      }
+    } else if (vwcs.length === 2) {
+      const [a, b] = vwcs;
+      if (Math.abs(a.vwc - b.vwc) >= 0.03) {
+        // Use NASA area reference to identify which of the 2 live sensors is accurate
+        let healthy = a;
+        let outlier = b;
+        if (nasaRefVwc !== null && Math.abs(b.vwc - nasaRefVwc) < Math.abs(a.vwc - nasaRefVwc)) {
+          healthy = b;
+          outlier = a;
+        }
+        const refVwc = nasaRefVwc !== null && Math.abs(healthy.vwc - nasaRefVwc) > 0.12 ? nasaRefVwc : healthy.vwc;
+        const offset = this.driftEngine.setManualOffset(outlier.nodeId, outlier.vwc - refVwc);
+        updated.push({
+          node_id: outlier.nodeId,
+          old_vwc: outlier.vwc,
+          target_ref_vwc: Math.round(refVwc * 1000) / 1000,
+          healthy_peer: healthy.nodeId,
+          offset_b_hat: offset,
+        });
+      }
+    } else if (vwcs.length >= 3) {
+      for (const item of vwcs) {
+        if (Math.abs(item.vwc - medianVwc) >= 0.03) {
+          const offset = this.driftEngine.setManualOffset(item.nodeId, item.vwc - medianVwc);
+          updated.push({ node_id: item.nodeId, old_vwc: item.vwc, target_ref_vwc: Math.round(medianVwc * 1000) / 1000, offset_b_hat: offset });
+        }
+      }
+    } else if (vwcs.length === 1 && nasaRefVwc !== null) {
+      const [only] = vwcs;
+      const offset = this.driftEngine.setManualOffset(only.nodeId, only.vwc - nasaRefVwc);
+      updated.push({ node_id: only.nodeId, old_vwc: only.vwc, target_ref_vwc: nasaRefVwc, offset_b_hat: offset });
+    }
+
+    // Re-evaluate latest_telemetry immediately for immediate UI response
+    for (const n of all) {
+      const entry = this.nodes[n.node_id];
+      if (entry && entry.latest_telemetry) {
+        const evalOut = this.driftEngine.evaluateNode(n.node_id, entry.latest_telemetry, this.nodes, this.history, null);
+        entry.latest_telemetry = { ...entry.latest_telemetry, ...evalOut };
+      }
+    }
+    this._persistToDisk();
+
+    return { recalibrated: updated, nasa_ref_vwc: nasaRefVwc, online_count: all.length };
+  }
+
+  resetManualRecalibration(targetNodeId = null, timeoutMs = 5000) {
+    this.driftEngine.clearManualOffsets(targetNodeId);
+    const all = this.getAllNodes(timeoutMs).filter(n => n.is_online && n.latest_telemetry);
+    for (const n of all) {
+      const entry = this.nodes[n.node_id];
+      if (entry && entry.latest_telemetry) {
+        const evalOut = this.driftEngine.evaluateNode(n.node_id, entry.latest_telemetry, this.nodes, this.history, null);
+        entry.latest_telemetry = { ...entry.latest_telemetry, ...evalOut };
+      }
+    }
+    this._persistToDisk();
+    return { reset: true, online_count: all.length };
   }
 }

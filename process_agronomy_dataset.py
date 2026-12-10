@@ -288,7 +288,6 @@ print(f"  [+] Plot 4 saved: {p4_path}")
 # Plot 5: Monthly Seasonal Boxplots
 plt.figure(figsize=(11, 5), dpi=150)
 monthly_box_data = [feature_df[feature_df['month'] == m]['VW_30cm'].dropna() for m in range(1, 13)]
-# pyrefly: ignore [unexpected-keyword]
 plt.boxplot(monthly_box_data, labels=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'], patch_artist=True,
             boxprops=dict(facecolor='#d0ebff', color='#1971c2'), medianprops=dict(color='#e03131', lw=2))
 plt.title('Seasonal Cycle: Monthly Soil Moisture Distribution at 30cm Depth (2007-2016)', fontsize=12, fontweight='bold')

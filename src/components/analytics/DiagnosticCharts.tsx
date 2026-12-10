@@ -198,19 +198,27 @@ export const DiagnosticCharts: React.FC<DiagnosticChartsProps> = ({ data, target
       marginTop: '1.25rem',
     }}>
       {/* Drift vs Confidence Chart */}
-      <div className="card" style={{ padding: '1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+      <div className="card" style={{
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border-sand-gray)',
+        borderRadius: '20px',
+        padding: '1.5rem',
+        boxShadow: 'var(--shadow-sm)',
+        display: 'flex',
+        flexDirection: 'column'
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
           <div>
-            <h4 style={{ fontSize: '0.95rem', color: 'var(--navy-dark)', margin: 0 }}>
+            <h4 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.05rem', fontWeight: 800, color: 'var(--navy-dark)', margin: 0 }}>
               Drift Diagnostic Score vs Confidence Index
             </h4>
-            <p style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+            <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', margin: '4px 0 0 0' }}>
               Normalized indices (0.0 to 1.0) • Injected drift lowers confidence
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '0.4rem', fontSize: '0.72rem' }}>
-            <span style={{ color: 'var(--mustard-amber-drift)', fontWeight: 700 }}>● Drift Score</span>
-            <span style={{ color: 'var(--leaf-green-calibrated)', fontWeight: 700 }}>● Confidence</span>
+          <div style={{ display: 'flex', gap: '0.6rem', fontSize: '0.75rem', alignItems: 'center' }}>
+            <span style={{ color: 'var(--mustard-amber-drift)', fontWeight: 700, background: 'var(--bg-card-subtle)', padding: '3px 8px', borderRadius: '6px' }}>● Drift Score</span>
+            <span style={{ color: 'var(--leaf-green-calibrated)', fontWeight: 700, background: 'var(--bg-card-subtle)', padding: '3px 8px', borderRadius: '6px' }}>● Confidence</span>
           </div>
         </div>
 
@@ -220,19 +228,27 @@ export const DiagnosticCharts: React.FC<DiagnosticChartsProps> = ({ data, target
       </div>
 
       {/* NASA POWER Meteorological Context */}
-      <div className="card" style={{ padding: '1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+      <div className="card" style={{
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border-sand-gray)',
+        borderRadius: '20px',
+        padding: '1.5rem',
+        boxShadow: 'var(--shadow-sm)',
+        display: 'flex',
+        flexDirection: 'column'
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
           <div>
-            <h4 style={{ fontSize: '0.95rem', color: 'var(--navy-dark)', margin: 0 }}>
+            <h4 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.05rem', fontWeight: 800, color: 'var(--navy-dark)', margin: 0 }}>
               Meteorological Context (NASA POWER API)
             </h4>
-            <p style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+            <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', margin: '4px 0 0 0' }}>
               Surface Temp (°C) & Rainfall (mm) to cross-verify physical soil wetting
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '0.4rem', fontSize: '0.72rem' }}>
-            <span style={{ color: 'var(--terracotta-raw)', fontWeight: 700 }}>― Temp (°C)</span>
-            <span style={{ color: 'var(--sky-blue-smap)', fontWeight: 700 }}>■ Rain (mm)</span>
+          <div style={{ display: 'flex', gap: '0.6rem', fontSize: '0.75rem', alignItems: 'center' }}>
+            <span style={{ color: 'var(--terracotta-raw)', fontWeight: 700, background: 'var(--bg-card-subtle)', padding: '3px 8px', borderRadius: '6px' }}>― Temp (°C)</span>
+            <span style={{ color: 'var(--sky-blue-smap)', fontWeight: 700, background: 'var(--bg-card-subtle)', padding: '3px 8px', borderRadius: '6px' }}>■ Rain (mm)</span>
           </div>
         </div>
 

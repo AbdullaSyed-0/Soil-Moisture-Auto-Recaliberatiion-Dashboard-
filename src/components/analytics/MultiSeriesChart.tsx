@@ -58,9 +58,15 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
 
     ctx.clearRect(0, 0, width, height);
 
-    // Calculate Y-axis bounds (VWC m³/m³)
-    const minY = 0.15;
-    const maxY = 0.45;
+    // Calculate dynamic Y-axis bounds (VWC m³/m³) so low dry-air readings (0.02) also plot cleanly
+    const minObserved = Math.min(
+      ...nodeRecords.flatMap(r => [r.initial_moisture_vwc, r.corrected_moisture_vwc, r.peer_median_vwc])
+    );
+    const maxObserved = Math.max(
+      ...nodeRecords.flatMap(r => [r.initial_moisture_vwc, r.corrected_moisture_vwc, r.peer_median_vwc])
+    );
+    const minY = minObserved < 0.15 ? 0.00 : 0.15;
+    const maxY = maxObserved > 0.45 ? 0.50 : 0.45;
     const yRange = maxY - minY;
 
     const getY = (val: number) => {
@@ -69,19 +75,19 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
     };
 
     const getX = (idx: number) => {
-      if (nodeRecords.length <= 1) return padLeft;
+      if (nodeRecords.length <= 1) return padLeft + chartW / 2;
       return padLeft + (idx / (nodeRecords.length - 1)) * chartW;
     };
 
     // 1. Draw Faint Soil Moisture Background Bands
     ctx.fillStyle = isDark ? 'rgba(212, 178, 140, 0.07)' : 'rgba(235, 228, 213, 0.4)';
-    ctx.fillRect(padLeft, getY(0.20), chartW, getY(0.15) - getY(0.20));
+    ctx.fillRect(padLeft, getY(0.20), chartW, getY(minY) - getY(0.20));
 
     ctx.fillStyle = isDark ? 'rgba(69, 186, 130, 0.06)' : 'rgba(227, 239, 233, 0.35)';
     ctx.fillRect(padLeft, getY(0.32), chartW, getY(0.20) - getY(0.32));
 
     ctx.fillStyle = isDark ? 'rgba(77, 188, 235, 0.06)' : 'rgba(228, 243, 250, 0.35)';
-    ctx.fillRect(padLeft, getY(0.45), chartW, getY(0.32) - getY(0.45));
+    ctx.fillRect(padLeft, getY(maxY), chartW, getY(0.32) - getY(maxY));
 
     // 2. Draw Grid Lines & Y-Axis Labels
     ctx.strokeStyle = gridColor;
@@ -186,6 +192,7 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
     if (showRaw) {
       ctx.save();
       ctx.strokeStyle = isDark ? '#E57D54' : '#B65F3A';
+      ctx.fillStyle = isDark ? '#E57D54' : '#B65F3A';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       nodeRecords.forEach((rec, idx) => {
@@ -195,6 +202,13 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
         else ctx.lineTo(x, y);
       });
       ctx.stroke();
+      if (nodeRecords.length <= 20) {
+        nodeRecords.forEach((rec, idx) => {
+          ctx.beginPath();
+          ctx.arc(getX(idx), getY(rec.initial_moisture_vwc), 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
       ctx.restore();
     }
 
@@ -202,6 +216,7 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
     if (showCorrected) {
       ctx.save();
       ctx.strokeStyle = isDark ? '#45BA82' : '#2F6B4F';
+      ctx.fillStyle = isDark ? '#45BA82' : '#2F6B4F';
       ctx.lineWidth = 3;
       ctx.beginPath();
       nodeRecords.forEach((rec, idx) => {
@@ -211,6 +226,13 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
         else ctx.lineTo(x, y);
       });
       ctx.stroke();
+      if (nodeRecords.length <= 20) {
+        nodeRecords.forEach((rec, idx) => {
+          ctx.beginPath();
+          ctx.arc(getX(idx), getY(rec.corrected_moisture_vwc), 4, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
       ctx.restore();
     }
 
@@ -294,20 +316,27 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
   const activeRecord = hoverIndex !== null && nodeRecords[hoverIndex] ? nodeRecords[hoverIndex] : null;
 
   return (
-    <div className="card" ref={containerRef} style={{ padding: '1.25rem', position: 'relative' }}>
+    <div className="card" ref={containerRef} style={{
+      background: 'var(--bg-card)',
+      border: '1px solid var(--border-sand-gray)',
+      borderRadius: '20px',
+      padding: '1.5rem 1.75rem',
+      boxShadow: 'var(--shadow-sm)',
+      position: 'relative',
+    }}>
       {/* Header & Series Toggles */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
         <div>
-          <h3 style={{ fontSize: '1.05rem', color: 'var(--navy-dark)' }}>
+          <h3 style={{ fontSize: '1.2rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--navy-dark)', margin: 0 }}>
             Soil Moisture Time-Series: Multi-Source Comparison & Drift Correction
           </h3>
-          <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-            Target: <strong>{targetNodeId.toUpperCase()}</strong> • 48-Hour Continuous Record (30-min resolution) • Values in Volumetric Water Content (m³/m³)
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.25rem', margin: 0 }}>
+            Target: <strong>{targetNodeId.toUpperCase()}</strong> • {nodeRecords.length} samples plotted • Values in Volumetric Water Content (m³/m³)
           </p>
         </div>
 
         {/* Legend / Toggle Buttons */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', fontSize: '0.75rem' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', fontSize: '0.76rem', fontFamily: 'var(--font-heading)' }}>
           <button
             onClick={() => setShowRaw(!showRaw)}
             style={{
@@ -391,15 +420,15 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
               alignItems: 'center',
               gap: '5px',
               padding: '4px 8px',
-              borderRadius: '4px',
-              border: '1px solid var(--navy-dark)',
-              background: showGravimetric ? 'var(--navy-dark)' : 'transparent',
-              color: showGravimetric ? 'var(--bg-card)' : 'var(--navy-dark)',
+              borderRadius: '8px',
+              border: '1px solid var(--border-sand-dark)',
+              background: showGravimetric ? 'var(--bg-accent-light)' : 'transparent',
+              color: showGravimetric ? 'var(--navy-dark)' : 'var(--text-secondary)',
               cursor: 'pointer',
               fontWeight: 600,
             }}
           >
-            <span style={{ width: '8px', height: '8px', background: showGravimetric ? 'var(--bg-card)' : 'var(--navy-dark)', borderRadius: '50%' }} />
+            <span style={{ width: '8px', height: '8px', background: showGravimetric ? 'var(--leaf-green-calibrated)' : 'var(--text-muted)', borderRadius: '50%' }} />
             Gravimetric Truth (Dots)
           </button>
         </div>
@@ -474,16 +503,18 @@ export const MultiSeriesChart: React.FC<MultiSeriesChartProps> = ({ data, target
 
       {/* Explanatory Scientific Caption */}
       <div style={{
-        marginTop: '0.75rem',
-        padding: '0.5rem 0.75rem',
-        background: 'var(--bg-sand)',
-        borderRadius: '6px',
-        fontSize: '0.72rem',
+        marginTop: '1rem',
+        padding: '0.65rem 1rem',
+        background: 'var(--bg-card-subtle)',
+        border: '1px solid var(--border-sand-gray)',
+        borderRadius: '10px',
+        fontSize: '0.74rem',
         color: 'var(--text-secondary)',
         display: 'flex',
         justifyContent: 'space-between',
+        alignItems: 'center',
         flexWrap: 'wrap',
-        gap: '0.5rem',
+        gap: '0.6rem',
       }}>
         <span>
           <strong>Scientific Note:</strong> NASA SMAP (Sky Blue) is regional assimilated data (~9 km pixel grid). Discrepancies between SMAP and plot probes are expected; SMAP serves as bound verification during precipitation events.
